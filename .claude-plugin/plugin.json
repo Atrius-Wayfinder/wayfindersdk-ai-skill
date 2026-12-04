@@ -1,8 +1,18 @@
 {
   "name": "atrius-wayfinder",
-  "version": "4.2.10",
   "description": "Skills that teach AI coding assistants to integrate the Atrius Wayfinder iOS and Android SDKs (v4.2.10).",
-  "author": { "name": "Atrius", "email": "help@atrius.com" },
+  "author": {
+    "name": "Atrius",
+    "email": "help@atrius.com"
+  },
   "homepage": "https://docs.atrius.com",
-  "keywords": ["atrius", "wayfinder", "locuslabs", "indoor-maps", "wayfinding", "ios", "android"]
+  "keywords": [
+    "atrius",
+    "wayfinder",
+    "locuslabs",
+    "indoor-maps",
+    "wayfinding",
+    "ios",
+    "android"
+  ]
 }
