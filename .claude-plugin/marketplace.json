@@ -1,0 +1,11 @@
+{
+  "name": "atrius",
+  "owner": { "name": "Atrius", "email": "help@atrius.com" },
+  "plugins": [
+    {
+      "name": "atrius-wayfinder",
+      "source": "./",
+      "description": "Atrius Wayfinder iOS and Android SDK integration skills (v4.2.10)."
+    }
+  ]
+}
