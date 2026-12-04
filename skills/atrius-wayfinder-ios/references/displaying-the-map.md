@@ -293,9 +293,13 @@ struct MyApp: App {
 struct VenueScreen: View {
     @StateObject private var proxy = WayfinderMapProxy()
     @State private var venueId = "lax"          // demo venue
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        WayfinderMap(venueId: venueId, proxy: proxy)
+        // onBack runs on the SDK's back/Cancel button AND on the OK of the load-failed alert. For a pushed or
+        // presented screen, dismiss() closes it. As the root view (as here) there is nothing to close, so
+        // show your own error state instead of relying on dismiss().
+        WayfinderMap(venueId: venueId, proxy: proxy, onBack: { dismiss() })
             .id(venueId)                         // new venue => new map instance
             .ignoresSafeArea()
             .overlay(alignment: .bottomTrailing) {

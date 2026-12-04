@@ -138,12 +138,14 @@ class MyApplication : Application() {
 ```kotlin
 // imports: android.content.Intent, android.net.Uri, android.os.Bundle, android.util.Log, android.view.View,
 // android.graphics.drawable.AnimationDrawable, android.widget.ImageView,
-// androidx.activity.addCallback, androidx.appcompat.app.AppCompatActivity, androidx.fragment.app.Fragment,
+// androidx.activity.addCallback, androidx.appcompat.app.AlertDialog, androidx.appcompat.app.AppCompatActivity, androidx.fragment.app.Fragment,
 // androidx.fragment.app.FragmentManager, androidx.lifecycle.lifecycleScope, com.locuslabs.sdk.llpublic.*,
 // kotlinx.coroutines.Dispatchers, kotlinx.coroutines.launch, kotlinx.coroutines.withContext
 class MapActivity : AppCompatActivity() {
     private lateinit var map: LLLocusMapsFragment
     private var shownForView: View? = null
+    private var mapReady = false
+    private var loadFailed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -155,7 +157,7 @@ class MapActivity : AppCompatActivity() {
         val di = LLDependencyInjector.singleton
         di.onInitializationProgressListener = object : LLOnProgressListener {
             override fun onProgressUpdate(fractionComplete: Double, progressDescription: String) {
-                if (fractionComplete == PROGRESS_BAR_FRACTION_FINISH) { setLoading(false); onMapReady() }
+                if (fractionComplete == PROGRESS_BAR_FRACTION_FINISH) { mapReady = true; setLoading(false); onMapReady() }
             }
         }
         di.onFailureListener = object : LLOnFailureListener {
@@ -163,7 +165,7 @@ class MapActivity : AppCompatActivity() {
                 // Harmless early-layout report (error-handling.md): ignore, or the overlay would hide too soon.
                 if (throwable is UninitializedPropertyAccessException && throwable.message?.contains("llState") == true) return
                 Log.e("Map", "SDK failure", throwable)
-                setLoading(false) // showVenue failures (offline, no cache) arrive HERE, not as exceptions; show error + Retry
+                onLoadFailed() // showVenue failures (offline, no cache) arrive HERE, not as exceptions
             }
         }
         di.onWarningListener = object : LLOnWarningListener {
@@ -186,7 +188,7 @@ class MapActivity : AppCompatActivity() {
                         val venues = withContext(Dispatchers.IO) { LLVenueDatabase().getVenueList() } // suspend overload
                         val entry = venues["lax"] ?: error("venue not in account")            // ask the user for the venue ID
                         map.showVenue("lax", entry.assetVersion, entry.files)
-                    } catch (t: Throwable) { Log.e("Map", "venue load failed", t); setLoading(false) /* show error UI */ }
+                    } catch (t: Throwable) { Log.e("Map", "venue load failed", t); onLoadFailed() }
                 }
             }
         }, false)
@@ -203,6 +205,16 @@ class MapActivity : AppCompatActivity() {
         if (loading) drawable.start() else drawable.stop()
         val v = if (loading) View.VISIBLE else View.GONE
         anim.visibility = v; findViewById<View>(R.id.loadingBackground).visibility = v
+    }
+
+    // Without this the user is left on an empty map screen after a failed load (offline on first launch).
+    private fun onLoadFailed() {
+        if (mapReady || loadFailed) return // only load-time failures; later SDK failures are not fatal
+        loadFailed = true
+        setLoading(false)
+        AlertDialog.Builder(this).setTitle("Map unavailable")
+            .setMessage("The map could not be loaded. Check your connection and try again.")
+            .setPositiveButton("Close") { _, _ -> finish() }.setCancelable(false).show()
     }
 
     // Can run MORE THAN ONCE: FINISH is re-emitted on every showVenue (venue switch, "New map available" tap). Keep it idempotent.

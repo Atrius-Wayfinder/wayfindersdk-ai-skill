@@ -87,6 +87,7 @@ import android.util.Log
 import android.view.View
 import android.widget.ImageView
 import androidx.activity.addCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
@@ -98,6 +99,8 @@ class MapActivity : AppCompatActivity() {
 
     private lateinit var mapFragment: LLLocusMapsFragment
     private var venueShownForView: View? = null
+    private var mapReady = false
+    private var loadFailed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -118,7 +121,7 @@ class MapActivity : AppCompatActivity() {
                         venueShownForView = v
                         lifecycleScope.launch {
                             try { mapFragment.loadVenue("lax") } // ask the user for the venue ID
-                            catch (t: Throwable) { Log.e("Map", "Could not load venue", t); setLoading(false) /* show error UI */ }
+                            catch (t: Throwable) { Log.e("Map", "Could not load venue", t); onLoadFailed() }
                         }
                     }
                 }
@@ -142,6 +145,7 @@ class MapActivity : AppCompatActivity() {
         di.onInitializationProgressListener = object : LLOnProgressListener {
             override fun onProgressUpdate(fractionComplete: Double, progressDescription: String) {
                 if (fractionComplete == PROGRESS_BAR_FRACTION_FINISH) {
+                    mapReady = true
                     setLoading(false)
                     onMapReady()
                 }
@@ -165,10 +169,20 @@ class MapActivity : AppCompatActivity() {
                 // Harmless early-layout report (error-handling.md): ignore, or the overlay would hide too soon.
                 if (throwable is UninitializedPropertyAccessException && throwable.message?.contains("llState") == true) return
                 Log.e("Map", "SDK failure", throwable)
-                setLoading(false) // showVenue failures (offline, no cache) arrive here, not as exceptions
-                // Show an error / retry UI (see error-handling.md); Retry = setLoading(true) + showVenue again
+                onLoadFailed() // showVenue failures (offline, no cache) arrive here, not as exceptions
             }
         }
+    }
+
+    // Without this the user is left on an empty map screen after a failed load (offline on first launch).
+    // A Retry button is also fine: setLoading(true) + loadVenue again (see error-handling.md).
+    private fun onLoadFailed() {
+        if (mapReady || loadFailed) return // only load-time failures; later SDK failures are not fatal
+        loadFailed = true
+        setLoading(false)
+        AlertDialog.Builder(this).setTitle("Map unavailable")
+            .setMessage("The map could not be loaded. Check your connection and try again.")
+            .setPositiveButton("Close") { _, _ -> finish() }.setCancelable(false).show()
     }
 
     private fun setLoading(loading: Boolean) {
@@ -342,6 +356,12 @@ fun WayfinderMap(
     var isLoading by remember { mutableStateOf(true) }   // the SDK does not draw a loading UI; we do
     val scope = rememberCoroutineScope()
 
+    // Load-time failures only (offline on first launch etc.): stop the overlay and tell the host once.
+    // Later SDK failures, after the map is ready, are not fatal and are not forwarded.
+    fun loadFailed(t: Throwable) {
+        if (isLoading) { isLoading = false; currentOnLoadError(t) }
+    }
+
     // Back: SDK UI first (required; SDK buttons call activity.onBackPressed()).
     BackHandler {
         val f = mapFragment
@@ -363,8 +383,7 @@ fun WayfinderMap(
             override fun onFailure(throwable: Throwable) {
                 if (throwable is UninitializedPropertyAccessException && throwable.message?.contains("llState") == true) return // harmless (error-handling.md)
                 Log.e("WayfinderMap", "SDK failure", throwable)
-                isLoading = false
-                currentOnLoadError(throwable)
+                loadFailed(throwable)
             }
         }
         onDispose {
@@ -385,7 +404,7 @@ fun WayfinderMap(
                     isLoading = true                        // new fragment view (e.g. rotation): load again
                     scope.launch {
                         try { fragment.loadVenue(venueId) } // helper defined above
-                        catch (t: Throwable) { isLoading = false; currentOnLoadError(t) }
+                        catch (t: Throwable) { loadFailed(t) }
                     }
                 }
             })
@@ -420,12 +439,24 @@ class MapActivity : AppCompatActivity() {       // must be a FragmentActivity
         // Global options must be set before showVenue, e.g. LLConfiguration.singleton.hideMapControls = false
         setContent {
             MaterialTheme {
-                WayfinderMap(
-                    venueId = "lax",            // ask the user
-                    modifier = Modifier.fillMaxSize(),
-                    onMapReady = { map -> /* map.showPOI("870") etc. */ },
-                    onExit = { finish() },
-                )
+                var loadFailed by remember { mutableStateOf(false) }
+                Box(Modifier.fillMaxSize()) {
+                    WayfinderMap(
+                        venueId = "lax",            // ask the user
+                        modifier = Modifier.fillMaxSize(),
+                        onMapReady = { map -> /* map.showPOI("870") etc. */ },
+                        onLoadError = { loadFailed = true },   // otherwise the user is left on an empty map
+                        onExit = { finish() },
+                    )
+                    if (loadFailed) {
+                        AlertDialog(
+                            onDismissRequest = { finish() },
+                            title = { Text("Map unavailable") },
+                            text = { Text("The map could not be loaded. Check your connection and try again.") },
+                            confirmButton = { TextButton(onClick = { finish() }) { Text("Close") } },
+                        )
+                    }
+                }
             }
         }
     }
@@ -433,7 +464,7 @@ class MapActivity : AppCompatActivity() {       // must be a FragmentActivity
 ```
 
 Compose notes:
-- **The composable above shows the SDK's loading animation** (`LoadingOverlay`) until FINISH or a failure; the SDK does not display it. `painterResource` cannot play an `AnimationDrawable`, hence the `AndroidView`. Keep it if you copy the wrapper. (Derived from the SDK source; not compiled.)
+- **The composable above shows the SDK's loading animation** (`LoadingOverlay`) until FINISH or a failure; the SDK does not display it. `painterResource` cannot play an `AnimationDrawable`, hence the `AndroidView`. Keep it if you copy the wrapper. The wrapper, host and snippets in this file were compiled against 4.2.10 and run on an emulator (cold-start overlay, and offline error dialog).
 - `onMapReady` hands you the fragment instance. Call visual APIs on the main thread only after that point. To trigger actions from Compose state such as a "show gate" button, keep the `LLLocusMapsFragment?` in state and guard on readiness.
 - Add `onPOIURLClickedListener` / `onPOIPhoneClickedListener` the same way, using `LocalContext.current` to start intents, or set them once in `Application` without capturing an Activity.
 - Edge-to-edge (`enableEdgeToEdge()`) is supported by the SDK UI since 4.2.0.
