@@ -22,14 +22,14 @@ Sources:
 
 ### Load sequence (4.2.10 source)
 
-1. You call `loadVenueAndMap(venueId, block:)`.
+1. You call `loadVenueAndMap(venueId, block:)`. The map view immediately shows **its own full-screen loading overlay**: themed background, a 69-frame animation, a "Loading map…" toast and a Cancel button (which calls `mapViewDidClickBack`). You do not provide a loading view. The overlay is part of `LLMapView`, so the map view must be in a visible view hierarchy first; a hidden or off-screen map (and headless `LLVenueDatabase()`) shows no loading UI.
 2. Delegate `venueDatabase(_:venueLoadStarted:)` fires, then `venueLoadStatus(…percentage:)` fires repeatedly as the download progresses. `venueLoadCompleted` fires at 100%.
 3. The map view gets its venue (`mapView.venue`), creates its position manager if `positioningEnabled` is on (which can trigger the location permission prompt), and renders the default floor.
 4. Your `block(venue, map, floor, marker)` runs on the main queue.
    - `floor` is always `nil`.
    - `marker` is non-nil only if you used `loadVenueAndMap(_:initialSearch:iconUrl:block:)` and the search found a POI.
 5. `mapViewReady(_:)` fires right after the block. From then on, map APIs can be used.
-6. On failure, the block is **not** called. Only `venueDatabase(_:venueLoadFailed:code:message:)` fires.
+6. On failure, the block is **not** called. Only `venueDatabase(_:venueLoadFailed:code:message:)` fires, and **the SDK does not hide the loading overlay** (it is cleared only on success in 4.2.10). The user is left looking at "Loading map…" and Cancel, so your delegate must show an error and close the screen or offer a retry.
 7. Later, if a newer map was downloaded in the background and the user accepts the reload prompt, the map view reloads. When that happens, `mapViewReady(_:)` fires **again**, followed by `mapView(_:venueUpdated:)`.
 
 ## Fullscreen map (UIKit)
@@ -263,7 +263,13 @@ final class WayfinderMapController: UIViewController, LLMapViewDelegate, LLVenue
     // MARK: LLVenueDatabaseDelegate
     func venueDatabase(_ venueDatabase: LLVenueDatabase!, venueLoadFailed venueId: String!,
                        code errorCode: LLDownloaderError, message: String!) {
+        // The SDK's "Loading map…" overlay stays up after a failure: show an error and leave.
         print("Wayfinder: venue \(venueId ?? "") failed: \(message ?? "")")
+        let alert = UIAlertController(title: "Map unavailable",
+                                      message: "The map could not be loaded. Check your connection and try again.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in self?.onBack?() })
+        present(alert, animated: true)
     }
 }
 ```

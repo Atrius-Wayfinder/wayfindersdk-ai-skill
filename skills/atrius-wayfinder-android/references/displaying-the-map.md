@@ -61,11 +61,20 @@ suspend fun LLLocusMapsFragment.loadVenue(venueId: String) {
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <ProgressBar
-        android:id="@+id/loading"
+    <!-- Loading overlay: the SDK ships the animation and background colour, but it never draws them itself. -->
+    <View
+        android:id="@+id/loadingBackground"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/ll_light_grayish_white" />
+
+    <ImageView
+        android:id="@+id/loadingAnimation"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center" />
+        android:layout_gravity="center"
+        android:background="@drawable/ll_navigation_loading_animation"
+        android:contentDescription="@string/ll_an_animated_image_letting_you_know_that_that_the_navigation_is_loading" />
 </FrameLayout>
 ```
 
@@ -73,8 +82,10 @@ suspend fun LLLocusMapsFragment.loadVenue(venueId: String) {
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.graphics.drawable.AnimationDrawable
 import android.util.Log
 import android.view.View
+import android.widget.ImageView
 import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.fragment.app.Fragment
@@ -96,6 +107,7 @@ class MapActivity : AppCompatActivity() {
             .findFragmentById(R.id.llLocusMapsFragment) as LLLocusMapsFragment
 
         registerSdkListeners()
+        setLoading(true) // the SDK reports progress but draws no loading UI of its own
 
         // Load the venue once per fragment view, after the view exists.
         supportFragmentManager.registerFragmentLifecycleCallbacks(
@@ -106,7 +118,7 @@ class MapActivity : AppCompatActivity() {
                         venueShownForView = v
                         lifecycleScope.launch {
                             try { mapFragment.loadVenue("lax") } // ask the user for the venue ID
-                            catch (t: Throwable) { Log.e("Map", "Could not load venue", t) /* show error UI */ }
+                            catch (t: Throwable) { Log.e("Map", "Could not load venue", t); setLoading(false) /* show error UI */ }
                         }
                     }
                 }
@@ -130,7 +142,7 @@ class MapActivity : AppCompatActivity() {
         di.onInitializationProgressListener = object : LLOnProgressListener {
             override fun onProgressUpdate(fractionComplete: Double, progressDescription: String) {
                 if (fractionComplete == PROGRESS_BAR_FRACTION_FINISH) {
-                    findViewById<View>(R.id.loading).visibility = View.GONE
+                    setLoading(false)
                     onMapReady()
                 }
             }
@@ -150,12 +162,26 @@ class MapActivity : AppCompatActivity() {
         }
         di.onFailureListener = object : LLOnFailureListener {
             override fun onFailure(throwable: Throwable) {
+                // Harmless early-layout report (error-handling.md): ignore, or the overlay would hide too soon.
+                if (throwable is UninitializedPropertyAccessException && throwable.message?.contains("llState") == true) return
                 Log.e("Map", "SDK failure", throwable)
-                // Consider hiding the map and showing an error / retry UI (see error-handling.md)
+                setLoading(false) // showVenue failures (offline, no cache) arrive here, not as exceptions
+                // Show an error / retry UI (see error-handling.md); Retry = setLoading(true) + showVenue again
             }
         }
     }
 
+    private fun setLoading(loading: Boolean) {
+        val animation = findViewById<ImageView>(R.id.loadingAnimation)
+        val drawable = animation.background as AnimationDrawable
+        if (loading) drawable.start() else drawable.stop()
+        val visibility = if (loading) View.VISIBLE else View.GONE
+        animation.visibility = visibility
+        findViewById<View>(R.id.loadingBackground).visibility = visibility
+    }
+
+    // Can run MORE THAN ONCE: FINISH is re-emitted on every showVenue (venue switch, the user's
+    // "New map available" tap), so keep this idempotent and call setLoading(true) before any showVenue.
     private fun onMapReady() {
         // Safe place for showPOI / showDirections / changeMapParams / showMarker ...
     }
@@ -179,7 +205,12 @@ Why these choices:
 - Requirements say portrait. If you allow rotation, the map reloads from cache after each rotation.
 - Use `onBackPressedDispatcher`, not `override fun onBackPressed()`. On targetSdk 36+ (predictive back) the framework no longer calls `onBackPressed()`, so the app would close instead of unwinding SDK screens (4.2.7 release note).
 
-Loading indicator: you can use any view. The docs use SDK resources (`R.drawable.ll_navigation_loading_animation`, `@color/ll_light_grayish_white`). Those exist in 4.2.10 but are not a stable API. With `android.nonTransitiveRClass=true` (the AGP 8+ default) you must reference them in code as `com.locuslabs.sdk.R.drawable.ll_navigation_loading_animation`, not as your app's `R`.
+**Loading indicator (always include one).** The SDK ships a loading animation, but **it does not display it for you**. Without the overlay above the user sees a blank screen until the map renders, and the official docs add it for exactly this reason (Fullscreen Map page).
+- The SDK resources are the `ll_navigation_loading_animation` drawable (an `AnimationDrawable` of 69 frames), the `ll_light_grayish_white` colour, the `ll_an_animated_image_letting_you_know_that_that_the_navigation_is_loading` string and `ll_map_loading_progress_max`. They exist in 4.2.10 but are not a stable API.
+- Reference them **in XML** (`@drawable/...`, as above). That works with `android.nonTransitiveRClass=true`. If you must reference one in code, use the SDK's `R`: `com.locuslabs.sdk.R.drawable.ll_navigation_loading_animation`, not your app's `R`.
+- Show the overlay in `onCreate`, hide it when `onInitializationProgressListener` reports `PROGRESS_BAR_FRACTION_FINISH`, and also hide it if the venue load fails so your error UI is visible.
+- Optional: `onLevelLoadingProgressListener` (same `LLOnProgressListener` type) reports progress when the user switches levels. Use it for a per-level indicator.
+- If you use your own spinner instead, say so. Don't leave the screen blank.
 
 ### Hosting inside your own Fragment
 
@@ -231,11 +262,21 @@ lifecycleScope.launch {
 }
 // on selection (after the fragment is STARTED):
 fun onVenueSelected(entry: LLVenueListEntry) {
+    setLoading(true)                              // overlay again: showVenue tears the old map down, so it is blank until FINISH
+    mapContainer.visibility = View.VISIBLE        // if you hide the map while the list is shown
     mapFragment.showVenue(entry.id ?: return, entry.assetVersion, entry.files)
+}
+// Back: SDK screens first, then return to the venue list.
+onBackPressedDispatcher.addCallback(this) {
+    when {
+        mapFragment.hasBackStackItems() -> mapFragment.popBackStack()
+        mapContainer.visibility == View.VISIBLE -> { mapContainer.visibility = View.GONE; showVenueList() }
+        else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed(); isEnabled = true }
+    }
 }
 ```
 
-Hiding the map container instead of removing the fragment keeps the map warm. That costs memory while it is hidden. Don't call visual APIs until the new venue's `PROGRESS_BAR_FRACTION_FINISH` arrives.
+Hiding the map container instead of removing the fragment keeps the map warm. That costs memory while it is hidden. Don't call visual APIs until the new venue's `PROGRESS_BAR_FRACTION_FINISH` arrives (`setLoading(false)` there, as in the Activity sample).
 
 ## Preloading (FAQ)
 
@@ -267,11 +308,19 @@ dependencies {
 Composable wrapper:
 
 ```kotlin
+import android.graphics.drawable.AnimationDrawable
 import android.util.Log
 import android.view.View
+import android.widget.ImageView
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.fragment.compose.AndroidFragment
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -290,6 +339,7 @@ fun WayfinderMap(
     val currentOnLoadError by rememberUpdatedState(onLoadError)
     val currentOnExit by rememberUpdatedState(onExit)
     var mapFragment by remember { mutableStateOf<LLLocusMapsFragment?>(null) }
+    var isLoading by remember { mutableStateOf(true) }   // the SDK does not draw a loading UI; we do
     val scope = rememberCoroutineScope()
 
     // Back: SDK UI first (required; SDK buttons call activity.onBackPressed()).
@@ -304,13 +354,16 @@ fun WayfinderMap(
         di.onInitializationProgressListener = object : LLOnProgressListener {
             override fun onProgressUpdate(fractionComplete: Double, progressDescription: String) {
                 if (fractionComplete == PROGRESS_BAR_FRACTION_FINISH) {
-                    mapFragment?.let { currentOnMapReady(it) }
+                    isLoading = false
+                    mapFragment?.let { currentOnMapReady(it) }   // can fire again on every showVenue: keep idempotent
                 }
             }
         }
         di.onFailureListener = object : LLOnFailureListener {
             override fun onFailure(throwable: Throwable) {
+                if (throwable is UninitializedPropertyAccessException && throwable.message?.contains("llState") == true) return // harmless (error-handling.md)
                 Log.e("WayfinderMap", "SDK failure", throwable)
+                isLoading = false
                 currentOnLoadError(throwable)
             }
         }
@@ -320,18 +373,38 @@ fun WayfinderMap(
         }
     }
 
-    AndroidFragment<LLLocusMapsFragment>(modifier = modifier) { fragment ->
-        mapFragment = fragment
-        fragment.lifecycle.addObserver(object : DefaultLifecycleObserver {
-            private var shownForView: View? = null
-            override fun onStart(owner: LifecycleOwner) {
-                val v = fragment.view ?: return
-                if (v === shownForView) return          // already loaded into this view
-                shownForView = v
-                scope.launch {
-                    try { fragment.loadVenue(venueId) } // helper defined above
-                    catch (t: Throwable) { currentOnLoadError(t) }
+    Box(modifier) {
+        AndroidFragment<LLLocusMapsFragment>(modifier = Modifier.fillMaxSize()) { fragment ->
+            mapFragment = fragment
+            fragment.lifecycle.addObserver(object : DefaultLifecycleObserver {
+                private var shownForView: View? = null
+                override fun onStart(owner: LifecycleOwner) {
+                    val v = fragment.view ?: return
+                    if (v === shownForView) return          // already loaded into this view
+                    shownForView = v
+                    isLoading = true                        // new fragment view (e.g. rotation): load again
+                    scope.launch {
+                        try { fragment.loadVenue(venueId) } // helper defined above
+                        catch (t: Throwable) { isLoading = false; currentOnLoadError(t) }
+                    }
                 }
+            })
+        }
+        if (isLoading) LoadingOverlay()
+    }
+}
+
+/** The SDK's own loading animation, shown over the map until FINISH (or a failure). */
+@Composable
+private fun LoadingOverlay() {
+    Box(
+        Modifier.fillMaxSize().background(colorResource(com.locuslabs.sdk.R.color.ll_light_grayish_white)),
+        contentAlignment = Alignment.Center,
+    ) {
+        AndroidView(factory = { ctx ->
+            ImageView(ctx).apply {
+                setBackgroundResource(com.locuslabs.sdk.R.drawable.ll_navigation_loading_animation)
+                (background as AnimationDrawable).start()
             }
         })
     }
@@ -360,6 +433,7 @@ class MapActivity : AppCompatActivity() {       // must be a FragmentActivity
 ```
 
 Compose notes:
+- **The composable above shows the SDK's loading animation** (`LoadingOverlay`) until FINISH or a failure; the SDK does not display it. `painterResource` cannot play an `AnimationDrawable`, hence the `AndroidView`. Keep it if you copy the wrapper. (Derived from the SDK source; not compiled.)
 - `onMapReady` hands you the fragment instance. Call visual APIs on the main thread only after that point. To trigger actions from Compose state such as a "show gate" button, keep the `LLLocusMapsFragment?` in state and guard on readiness.
 - Add `onPOIURLClickedListener` / `onPOIPhoneClickedListener` the same way, using `LocalContext.current` to start intents, or set them once in `Application` without capturing an Activity.
 - Edge-to-edge (`enableEdgeToEdge()`) is supported by the SDK UI since 4.2.0.

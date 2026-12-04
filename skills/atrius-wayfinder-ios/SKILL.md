@@ -71,7 +71,9 @@ The Atrius Wayfinder iOS SDK (formerly LocusLabs) renders indoor venue maps, usu
 7. **Verify.**
    - Build and run on a device or simulator. The venue should render, and `mapViewReady(_:)` should fire.
    - Type `about:` in the map's search bar to see the SDK version and the local and server map versions. This needs `presentingController`.
-   - If the load fails, `venueDatabase(_:venueLoadFailed:code:message:)` is called. Log the message.
+   - **Loading UI is built in.** While the venue loads, `LLMapView` shows its own full-screen "Loading map…" overlay (animation and a Cancel button that calls `mapViewDidClickBack`). Don't add a second spinner. The map view must already be in a visible view hierarchy when you call `loadVenueAndMap`; a hidden or off-screen map shows nothing.
+   - **A failed load leaves that overlay up.** `venueDatabase(_:venueLoadFailed:code:message:)` is the only signal and the SDK does not dismiss anything. Show an error and close or retry from it (the sample below does), and log the message. Test it once with the network off and an uncached venue.
+   - Optional, ask the app owner: with iOS 14+ reduced-accuracy location, set `positioningEnabled = false` (`references/user-location-and-positioning.md`); background analytics upload needs the Background Modes capability and `BGTaskSchedulerPermittedIdentifiers` (`references/analytics.md`).
 
 ### Minimal fullscreen map (UIKit, Swift)
 
@@ -119,7 +121,13 @@ final class VenueMapViewController: UIViewController, LLMapViewDelegate, LLVenue
     // MARK: LLVenueDatabaseDelegate
     func venueDatabase(_ venueDatabase: LLVenueDatabase!, venueLoadFailed venueId: String!,
                        code errorCode: LLDownloaderError, message: String!) {
+        // The SDK only reports the failure. Its "Loading map…" overlay stays up until you act, so show an error and leave.
         print("Venue \(venueId ?? "") failed to load: \(message ?? "")")
+        let alert = UIAlertController(title: "Map unavailable",
+                                      message: "The map could not be loaded. Check your connection and try again.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in self?.closeMap() })
+        present(alert, animated: true)
     }
 
     // MARK: LLMapViewDelegate
@@ -129,7 +137,11 @@ final class VenueMapViewController: UIViewController, LLMapViewDelegate, LLVenue
     }
 
     func mapViewDidClickBack(_ mapView: LLMapView!) {
-        // The SDK back/cancel button was tapped. The SDK has already stopped positioning. Dismiss the map.
+        // The SDK back/cancel button was tapped (also the Cancel on the loading overlay). Positioning is already stopped.
+        closeMap()
+    }
+
+    private func closeMap() {
         if let nav = navigationController, nav.viewControllers.first !== self {
             nav.popViewController(animated: true)
         } else {

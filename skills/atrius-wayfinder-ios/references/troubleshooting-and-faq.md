@@ -28,7 +28,7 @@ Sources:
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | Crash: `NSInternalInconsistencyException` "You must set LLLocusLabs.setup.accountId…" | `accountId` not set before the first SDK use | Set it at launch. |
-| Map stays blank or loading forever; `venueLoadFailed` fires | Wrong account or venue ID, an uppercase venue ID, or no network on first load | Use a lowercase venue ID and the correct account. Check the network, or bundle a map pack. Log the `message`. |
+| Map stays blank or "Loading map…" forever; `venueLoadFailed` fires | Wrong account or venue ID, an uppercase venue ID, or no network on first load. The SDK never dismisses its loading overlay after a failure | Use a lowercase venue ID and the correct account. Check the network, or bundle a map pack. In `venueLoadFailed`, show an error and close or retry (the overlay will not go away by itself). Log the `message`. |
 | `loadVenueAndMap` completion never called | The load failed (only the delegate is told), or the database or delegate was deallocated | Implement `venueDatabase(_:venueLoadFailed:code:message:)`. Keep strong references. |
 | "Using loadVenueAndMap: method when LLVenueDatabase was initiated with no LLMapView is not supported" in the log | Created with `LLVenueDatabase()` | Use `LLVenueDatabase(mapView:)`. |
 | "Using loadVenue: method when LLVenueDatabase was initiated with LLMapView…" | Called the headless load on a map database | Use `loadVenueAndMap`, or a separate `LLVenueDatabase()`. |
